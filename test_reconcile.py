@@ -1,7 +1,13 @@
+import contextlib
+import io
+import os
+import tempfile
 import unittest
 from decimal import Decimal
 
-from reconcile import load, reconcile
+from reconcile import load, main, reconcile
+
+EXAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "examples")
 
 
 def rows(*items):
@@ -40,6 +46,32 @@ class ReconcileTests(unittest.TestCase):
         for bad in (("p1", "abc", "EUR"), ("", "1", "EUR"), ("p1", "1", ""), ("p1", "NaN", "EUR")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 rows(bad)
+
+
+class CommandLineTests(unittest.TestCase):
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return main(["reconcile.py", *args]), out.getvalue(), err.getvalue()
+
+    def test_exit_codes(self):
+        ledger, settlement = (os.path.join(EXAMPLES, n) for n in ("ledger.csv", "settlement.csv"))
+        self.assertEqual(self.run_main(ledger, ledger)[0], 0)
+        code, out, _ = self.run_main(ledger, settlement)
+        self.assertEqual((code, out.splitlines()[0]), (1, "matched: 1, breaks: 5"))
+        self.assertIn("matched: 2, breaks: 4", self.run_main(ledger, settlement, "5")[1])
+        for bad in ((), (ledger,), (ledger, "missing.csv"), (ledger, settlement, "x"), (ledger, settlement, "-1")):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.run_main(*bad)[0], 2)
+
+    def test_a_broken_file_is_not_reported_as_breaks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "bad.csv")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("reference,amount,currency\np1,ten,EUR\n")
+            code, _, err = self.run_main(path, path)
+        self.assertEqual(code, 2)
+        self.assertIn("line 2", err)
 
 
 if __name__ == "__main__":

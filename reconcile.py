@@ -7,7 +7,9 @@ Both inputs are CSV files with the columns:
 `reference` is your own unique id that travels to the provider and back.
 Amounts are decimal strings ("12.50"); floats are never used.
 
-    python reconcile.py ledger.csv settlement.csv
+    python reconcile.py ledger.csv settlement.csv [tolerance]
+
+Exit codes: 0 everything matches, 1 there are breaks, 2 the input could not be read.
 """
 from __future__ import annotations
 
@@ -87,12 +89,27 @@ def reconcile(ledger: Iterable[Entry], settlement: Iterable[Entry], tolerance: D
     return matched, sorted(breaks, key=lambda x: (x.kind, x.reference))
 
 
+def read(path: str) -> list[Entry]:
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        try:
+            return load(csv.DictReader(f))
+        except ValueError as err:
+            raise ValueError(f"{path}: {err}") from err
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print(__doc__)
+    if len(argv) not in (3, 4):
+        print(__doc__, file=sys.stderr)
         return 2
-    with open(argv[1], newline="", encoding="utf-8-sig") as f1, open(argv[2], newline="", encoding="utf-8-sig") as f2:
-        matched, breaks = reconcile(load(csv.DictReader(f1)), load(csv.DictReader(f2)))
+    try:
+        tolerance = Decimal(argv[3]) if len(argv) == 4 else Decimal("0")
+        if not tolerance.is_finite() or tolerance < 0:
+            raise ValueError("tolerance must be zero or more")
+        matched, breaks = reconcile(read(argv[1]), read(argv[2]), tolerance)
+    except (OSError, ValueError, InvalidOperation) as err:
+        # Not 1: a scheduled job must be able to tell a broken file from real breaks.
+        print(f"error: {err if str(err) and not isinstance(err, InvalidOperation) else 'tolerance is not a number'}", file=sys.stderr)
+        return 2
     print(f"matched: {matched}, breaks: {len(breaks)}")
     for b in breaks:
         print(f"  {b.kind:22} {b.reference}  {b.detail}")
